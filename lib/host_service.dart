@@ -105,6 +105,7 @@ class HostService extends ChangeNotifier {
   bool rootTelephonyTx = false;
   bool probingRoot = false;
   bool _audioUplinkReady = false;
+  bool get audioUplinkReady => _audioUplinkReady;
   bool audioStreaming = false;
   StreamSubscription<Object?>? _audioSub;
 
