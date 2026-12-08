@@ -634,6 +634,45 @@ class _AudioMethodCard extends StatelessWidget {
     );
   }
 
+  static const _uplinkLabels = {
+    'auto': 'تلقائي',
+    'direct': 'مباشر',
+    'intercept': 'اعتراض المكالمة',
+  };
+
+  Future<void> _chooseUplink(BuildContext context) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(
+                'لو المتصل مش سامع صوتك، جرّب طريقة تانية. التغيير بيسري من المكالمة الجاية.',
+              ),
+            ),
+            for (final entry in _uplinkLabels.entries)
+              ListTile(
+                leading: Icon(
+                  entry.key == host.uplinkMode
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                ),
+                title: Text(entry.value),
+                onTap: () => Navigator.pop(context, entry.key),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked != null) await host.setUplinkMode(picked);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -741,6 +780,16 @@ class _AudioMethodCard extends StatelessWidget {
                       : 'إعادة فحص Shizuku',
                 ),
               ),
+            ),
+          ],
+          if (host.audioMethod == 'shizuku') ...[
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.tune),
+              title: const Text('طريقة إرسال صوتك للمكالمة'),
+              subtitle: Text(_uplinkLabels[host.uplinkMode] ?? 'تلقائي'),
+              trailing: const Icon(Icons.expand_more),
+              onTap: () => _chooseUplink(context),
             ),
           ],
           if (host.audioMethod == 'board') ...[
