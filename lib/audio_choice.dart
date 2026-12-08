@@ -27,7 +27,8 @@ class BoardState {
   final String firmware;
 }
 
-/// One of the two supported call-audio modes on the SIM phone:
+/// One of the supported call-audio modes on the SIM phone:
+///  - `shizuku`: no root, no board: the shell helper started through Shizuku.
 ///  - `root`: direct two-way audio using root privileges on the SIM phone.
 ///  - `board`: ESP32 Classic Bluetooth HFP bridge (USB OTG or Wi-Fi).
 class AudioChoice {
@@ -40,6 +41,18 @@ class AudioChoice {
   final String info;
 
   static const all = [
+    AudioChoice(
+      'shizuku',
+      'بدون روت (Shizuku)',
+      Icons.lock_open_outlined,
+      'من غير روت ومن غير بوردة. التطبيق بيستخدم Shizuku (بيشتغل من التليفون نفسه '
+          'بالـ Wireless debugging على أندرويد 11 أو أحدث) عشان يسمع صوت المتصل '
+          'ويبعته لتليفونك التاني.\n\n'
+          'صوتك للمتصل بيوصل بس لو تليفون الخط بيسمح بكده، وده بيختلف من موديل '
+          'لموديل. لو ما وصلش، هتفضل تسمع المتصل بس.\n\n'
+          'خطوات التشغيل: نزّل Shizuku، شغّله بالـ Wireless debugging، وبعدها اضغط '
+          '\"طلب إذن Shizuku\" هنا.',
+    ),
     AudioChoice(
       'root',
       'وضع Root',
@@ -66,7 +79,19 @@ class AudioChoice {
     BoardState board = const BoardState(),
     bool rootGranted = false,
     bool rootTelephonyTx = false,
+    String shizuku = 'not_installed',
+    bool uplink = false,
   ]) => switch (value) {
+    'shizuku' => switch (shizuku) {
+      'ready' =>
+        uplink
+            ? 'جاهز · الصوت في الاتجاهين'
+            : 'جاهز · بتسمع المتصل (صوتك بيوصل لو التليفون بيدعم)',
+      'no_permission' => 'اضغط \"طلب إذن Shizuku\" تحت',
+      'not_running' => 'Shizuku مش شغال · شغّله بالـ Wireless debugging',
+      'too_old' => 'نسخة Shizuku قديمة · حدّثها',
+      _ => 'Shizuku مش متثبت · نزّله الأول',
+    },
     'root' =>
       !root
           ? 'مفيش روت على التليفون ده'
@@ -89,6 +114,7 @@ class AudioChoice {
     bool root, [
     BoardState board = const BoardState(),
   ]) => switch (value) {
+    'shizuku' => true,
     'root' => root,
     'board' => true,
     _ => false,
