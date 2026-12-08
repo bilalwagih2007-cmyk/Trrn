@@ -106,6 +106,10 @@ class HostService extends ChangeNotifier {
   bool probingRoot = false;
   bool _audioUplinkReady = false;
   bool get audioUplinkReady => _audioUplinkReady;
+
+  /// How the carried phone's voice is put into the call without root:
+  /// auto, direct or intercept (see the Shizuku option on the host screen).
+  String uplinkMode = 'auto';
   bool audioStreaming = false;
   StreamSubscription<Object?>? _audioSub;
 
@@ -191,6 +195,9 @@ class HostService extends ChangeNotifier {
         await Future<void>.delayed(const Duration(seconds: 2));
         await refreshAudioStatus();
       }
+      final savedUplink = prefs.getString('uplink_mode');
+      if (savedUplink == 'direct') uplinkMode = 'direct';
+      if (savedUplink == 'intercept') uplinkMode = 'intercept';
       final saved = prefs.getString('audio_method');
       // Shizuku (listen only: the other side's voice reaches the carried
       // phone, the carried phone's voice does not go into the call unless
@@ -913,6 +920,14 @@ class HostService extends ChangeNotifier {
     await _audio.invokeMethod('requestShizuku');
   }
 
+  Future<void> setUplinkMode(String mode) async {
+    if (mode != 'auto' && mode != 'direct' && mode != 'intercept') return;
+    uplinkMode = mode;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('uplink_mode', mode);
+    notifyListeners();
+  }
+
   Future<void> setAudioMethod(String method) async {
     if (method != 'root' && method != 'board' && method != 'shizuku') return;
     audioMethod = method;
@@ -1030,6 +1045,7 @@ class HostService extends ChangeNotifier {
               // Silence this phone and show the dark call screen.
               'quiet': true,
               'number': '${_lastCall?['number'] ?? ''}',
+              'uplinkMode': uplinkMode,
             }) ??
             false;
         audioStreaming = ok;
