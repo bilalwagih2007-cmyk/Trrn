@@ -76,6 +76,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                         call.argument<String>("method") ?: "",
                         call.argument<Boolean>("quiet") ?: false,
                         call.argument<String>("number") ?: "",
+                        call.argument<String>("uplinkMode") ?: "auto",
                     )
                 )
                 "stop" -> {
@@ -191,7 +192,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
     private var overlayNumber = ""
     private var helper: ICallAudioHelper? = null
 
-    private fun start(method: String, quietPhone: Boolean, number: String): Boolean {
+    private fun start(method: String, quietPhone: Boolean, number: String, uplinkMode: String): Boolean {
         stop()
         this.method = method
         overlayNumber = number
@@ -200,8 +201,8 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         server = socket
         val port = socket.localPort
         val launched = when (method) {
-            "shizuku" -> startShizuku(port, token)
-            "root" -> startRoot(port, token)
+            "shizuku" -> startShizuku(port, token, uplinkMode)
+            "root" -> startRoot(port, token, uplinkMode)
             else -> false
         }
         if (!launched) {
@@ -213,7 +214,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         return true
     }
 
-    private fun startShizuku(port: Int, token: String): Boolean {
+    private fun startShizuku(port: Int, token: String, uplinkMode: String): Boolean {
         if (shizukuState() != "ready") return false
         val args = Shizuku.UserServiceArgs(ComponentName(context, CallAudioHelperService::class.java))
             .daemon(false)
@@ -225,7 +226,7 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
                 if (binder == null || !binder.pingBinder()) return
                 try {
                     helper = ICallAudioHelper.Stub.asInterface(binder)
-                    helper?.start(port, token)
+                    helper?.start(port, "$token;$uplinkMode")
                 } catch (e: Exception) {
                     Log.w(TAG, "helper start failed: $e")
                 }
@@ -349,10 +350,10 @@ class CallAudioBridge(private val context: Context, messenger: BinaryMessenger) 
         main.postDelayed({ open() }, 2500)
     }
 
-    private fun startRoot(port: Int, token: String): Boolean = try {
+    private fun startRoot(port: Int, token: String, uplinkMode: String): Boolean = try {
         val apk = context.applicationInfo.sourceDir
         val proc = Runtime.getRuntime().exec(
-            arrayOf("su", "-c", "CLASSPATH=$apk app_process /system/bin app.trrn.trrn.CallAudioMain $port $token")
+            arrayOf("su", "-c", "CLASSPATH=$apk app_process /system/bin app.trrn.trrn.CallAudioMain $port $token $uplinkMode")
         )
         rootProcess = proc
         Thread({
