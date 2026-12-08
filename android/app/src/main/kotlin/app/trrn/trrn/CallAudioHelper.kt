@@ -270,6 +270,39 @@ object CallAudioCapture {
         }
     }
 
+    /**
+     * Third way into the call (the one SimBridge also uses): a track with the
+     * call-assistant usage (17), which Android may send into the call when the
+     * other two ways are not open on this phone.
+     */
+    private fun openCallAssistantUplink(context: Context): AudioTrack? {
+        return try {
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(17) // AudioAttributes.USAGE_CALL_ASSISTANT
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(uplinkFormat())
+                .setBufferSizeInBytes(FRAME_BYTES * 6)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
+            val track = builder.build()
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                Log.w(TAG, "call-assistant uplink init failed")
+                track.release()
+                return null
+            }
+            track.play()
+            Log.i(TAG, "uplink path=call_assistant playState=${track.playState} routed=${track.routedDevice?.type}")
+            track
+        } catch (e: Throwable) {
+            Log.w(TAG, "call-assistant uplink failed: ${errText(e)}")
+            null
+        }
+    }
+
     private fun openTelephonyUplink(context: Context): AudioTrack? {
         val uid = Process.myUid()
         if (uid != 0 && uid != 2000) return null
@@ -299,7 +332,7 @@ object CallAudioCapture {
         if (telephonyOut == null) {
             val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.productName}" }
             Log.w(TAG, "no TYPE_TELEPHONY output device found; outputs=$types")
-            return null
+            return openCallAssistantUplink(context)
         }
         return try {
             val builder = AudioTrack.Builder()
@@ -332,14 +365,14 @@ object CallAudioCapture {
             if (!preferredOk) {
                 track.stop()
                 track.release()
-                null
+                openCallAssistantUplink(context)
             } else {
                 track
             }
         } catch (e: Exception) {
             Log.w(TAG, "uplink AudioTrack failed: $e")
             if (shell) Log.w(TAG, "UPLINKTEST route failed: ${errText(e)}")
-            null
+            openCallAssistantUplink(context)
         }
     }
 
@@ -351,6 +384,13 @@ object CallAudioCapture {
         try {
             val context = PrivilegedContext(systemContext())
             uplink = openTelephonyUplink(context)
+            var uplinkTries = 0
+            while (uplink == null && running && uplinkTries < 3) {
+                // The call's audio may not be switched on yet: try again shortly.
+                Thread.sleep(400)
+                uplinkTries++
+                uplink = openTelephonyUplink(context)
+            }
             if (uplink != null) {
                 val track = uplink
                 uplinkThread = Thread({
@@ -360,7 +400,7 @@ object CallAudioCapture {
                     var lastLog = System.currentTimeMillis()
                     var maxPeak = 0
                     var silent = 0L
-                    var beeped = false
+                    var beeped = true // test beeps off: they would be heard by the caller
                     try {
                         while (running) {
                             val pcm = uplinkQueue.take()
