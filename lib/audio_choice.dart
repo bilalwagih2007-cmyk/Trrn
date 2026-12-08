@@ -51,7 +51,7 @@ class AudioChoice {
           'صوتك للمتصل بيوصل بس لو تليفون الخط بيسمح بكده، وده بيختلف من موديل '
           'لموديل. لو ما وصلش، هتفضل تسمع المتصل بس.\n\n'
           'خطوات التشغيل: نزّل Shizuku، شغّله بالـ Wireless debugging، وبعدها اضغط '
-          '\"طلب إذن Shizuku\" هنا.',
+          '"طلب إذن Shizuku" هنا.',
     ),
     AudioChoice(
       'root',
@@ -87,7 +87,7 @@ class AudioChoice {
         uplink
             ? 'جاهز · الصوت في الاتجاهين'
             : 'جاهز · بتسمع المتصل (صوتك بيوصل لو التليفون بيدعم)',
-      'no_permission' => 'اضغط \"طلب إذن Shizuku\" تحت',
+      'no_permission' => 'اضغط "طلب إذن Shizuku" تحت',
       'not_running' => 'Shizuku مش شغال · شغّله بالـ Wireless debugging',
       'too_old' => 'نسخة Shizuku قديمة · حدّثها',
       _ => 'Shizuku مش متثبت · نزّله الأول',
