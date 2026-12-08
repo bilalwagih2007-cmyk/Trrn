@@ -71,11 +71,17 @@ object CallAudioCapture {
         return activityThread.getMethod("getSystemContext").invoke(current) as Context
     }
 
+    /** How the other phone's voice is put into the call: auto, direct or intercept. */
+    @Volatile private var uplinkMode = "auto"
+
+    /** [token] may carry the uplink mode after a semicolon: "token;direct". */
     fun start(port: Int, token: String) {
         stop()
+        val parts = token.split(';')
+        uplinkMode = parts.getOrNull(1)?.takeIf { it == "auto" || it == "direct" || it == "intercept" } ?: "auto"
         running = true
         uplinkQueue.clear()
-        thread = Thread({ run(port, token) }, "trrn-call-audio").apply { start() }
+        thread = Thread({ run(port, parts[0]) }, "trrn-call-audio").apply { start() }
     }
 
     fun stop() {
@@ -99,7 +105,7 @@ object CallAudioCapture {
             MediaRecorder.AudioSource.VOICE_CALL,
         )
         var lastError: Exception? = null
-        if (redirectSet) extractionRecord(context)?.let { return it }
+        if (redirectSet) (recipeExtractionRecord(context) ?: extractionRecord(context))?.let { return it }
         for (source in sources) {
             try {
                 val builder = AudioRecord.Builder()
@@ -303,21 +309,119 @@ object CallAudioCapture {
         }
     }
 
-    private fun openTelephonyUplink(context: Context): AudioTrack? {
-        val uid = Process.myUid()
-        if (uid != 0 && uid != 2000) return null
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
-        val shell = uid == 2000
-        if (shell) {
-            Log.i(TAG, "UPLINKTEST start: uid=$uid SDK_INT=${Build.VERSION.SDK_INT} audioMode=${audio.mode}")
-            shellAudio = makeShellAudio(context)
-            enterCallRedirect(audio)
-            openInjectionUplink(audio)?.let {
-                Log.i(TAG, "UPLINKTEST path=injection")
-                return it
+    // ---- call-redirection attributes (hidden API, used from the shell/root process) ----
+
+    private fun invokeInt(target: Any, name: String, value: Int) {
+        target.javaClass.getMethod(name, Int::class.javaPrimitiveType).invoke(target, value)
+    }
+
+    /** CALL_REDIRECT_PSTN, read from the framework when it is there (it is 1). */
+    private fun pstnRedirectValue(): Int {
+        for (c in listOf(AudioAttributes::class.java, AudioManager::class.java)) {
+            try {
+                return c.getField("CALL_REDIRECT_PSTN").getInt(null)
+            } catch (_: Throwable) {
             }
-            Log.i(TAG, "UPLINKTEST trying TYPE_TELEPHONY route fallback")
         }
+        return 1
+    }
+
+    /** Android 14+: setCallRedirectionMode(int); Android 13: setForCallRedirection(). */
+    private fun applyCallRedirection(builder: AudioAttributes.Builder) {
+        try {
+            invokeInt(builder, "setCallRedirectionMode", pstnRedirectValue())
+            return
+        } catch (_: NoSuchMethodException) {
+        } catch (e: Throwable) {
+            Log.w(TAG, "setCallRedirectionMode failed: ${errText(e)}")
+        }
+        try {
+            builder.javaClass.getMethod("setForCallRedirection").invoke(builder)
+        } catch (e: Throwable) {
+            Log.w(TAG, "setForCallRedirection failed: ${errText(e)}")
+        }
+    }
+
+    /**
+     * Attributes of the call-assistant uplink track (record = false) or of
+     * the call downlink capture (record = true), both marked for call redirection.
+     */
+    private fun redirectAttributes(record: Boolean): AudioAttributes? = try {
+        val b = AudioAttributes.Builder()
+        if (record) {
+            invokeInt(b, "setInternalCapturePreset", MediaRecorder.AudioSource.VOICE_DOWNLINK)
+        } else {
+            b.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            invokeInt(b, "setSystemUsage", 17) // USAGE_CALL_ASSISTANT
+        }
+        applyCallRedirection(b)
+        b.build()
+    } catch (e: Throwable) {
+        Log.w(TAG, "redirect attributes failed: ${errText(e)}")
+        null
+    }
+
+    /** The other side's voice, captured with call-redirection attributes and the shell-named context. */
+    @SuppressLint("MissingPermission")
+    private fun recipeExtractionRecord(context: Context): AudioRecord? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        return try {
+            val attrs = redirectAttributes(true) ?: return null
+            val format = AudioFormat.Builder()
+                .setSampleRate(SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .build()
+            val builder = AudioRecord.Builder()
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(FRAME_BYTES * 10)
+            AudioRecord.Builder::class.java
+                .getMethod("setAudioAttributes", AudioAttributes::class.java)
+                .invoke(builder, attrs)
+            if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
+            val record = builder.build()
+            if (record.state != AudioRecord.STATE_INITIALIZED) {
+                Log.w(TAG, "redirect downlink record not initialized")
+                record.release()
+                return null
+            }
+            record.startRecording()
+            Log.i(TAG, "downlink source=redirect recordingState=${record.recordingState}")
+            if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record else { record.release(); null }
+        } catch (e: Throwable) {
+            Log.w(TAG, "redirect downlink failed: ${errText(e)}")
+            null
+        }
+    }
+
+    /** The voice into the call through a call-assistant track built by hand (Android 13+). */
+    private fun recipeInjectionTrack(context: Context): AudioTrack? {
+        if (Build.VERSION.SDK_INT < 33) return null
+        return try {
+            val attrs = redirectAttributes(false) ?: return null
+            val builder = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(uplinkFormat())
+                .setBufferSizeInBytes(FRAME_BYTES * 6)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+            if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
+            val track = builder.build()
+            if (track.state != AudioTrack.STATE_INITIALIZED) {
+                Log.w(TAG, "redirect uplink track not initialized")
+                track.release()
+                return null
+            }
+            track.play()
+            Log.i(TAG, "uplink path=redirect_track playState=${track.playState} routed=${track.routedDevice?.type}")
+            track
+        } catch (e: Throwable) {
+            Log.w(TAG, "redirect uplink track failed: ${errText(e)}")
+            null
+        }
+    }
+
+    /** "Direct": a voice track sent straight to the modem's TELEPHONY output device. */
+    private fun openDirectTelephonyTrack(context: Context, audio: AudioManager): AudioTrack? {
         var telephonyOut: AudioDeviceInfo? = null
         for (attempt in 0 until 4) {
             telephonyOut = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -325,15 +429,9 @@ object CallAudioCapture {
             if (telephonyOut != null) break
             if (attempt < 3) Thread.sleep(150)
         }
-        if (shell) {
-            val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.productName}" }
-            Log.i(TAG, "UPLINKTEST outputs=$types hasTelephony(18)=${telephonyOut != null}")
-        }
-        if (telephonyOut == null) {
-            val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.productName}" }
-            Log.w(TAG, "no TYPE_TELEPHONY output device found; outputs=$types")
-            return openCallAssistantUplink(context)
-        }
+        val types = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { "${it.type}:${it.productName}" }
+        Log.i(TAG, "uplink direct: outputs=$types hasTelephony(18)=${telephonyOut != null}")
+        if (telephonyOut == null) return null
         return try {
             val builder = AudioTrack.Builder()
                 .setAudioAttributes(
@@ -342,38 +440,62 @@ object CallAudioCapture {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .build()
-                )
+                .setAudioFormat(uplinkFormat())
                 .setBufferSizeInBytes(FRAME_BYTES * 6)
                 .setTransferMode(AudioTrack.MODE_STREAM)
             if (Build.VERSION.SDK_INT >= 31) builder.setContext(context)
             val track = builder.build()
             if (track.state != AudioTrack.STATE_INITIALIZED) {
-                Log.w(TAG, "uplink AudioTrack init failed")
+                Log.w(TAG, "uplink direct: track init failed")
                 track.release()
                 return null
             }
             val preferredOk = track.setPreferredDevice(telephonyOut)
             track.play()
-            Log.i(TAG, "uplink AudioTrack opened: preferredOk=$preferredOk routed=${track.routedDevice?.type}")
-            if (shell) Log.i(TAG, "UPLINKTEST route: preferredOk=$preferredOk routedDevice=${track.routedDevice?.type} -> ${if (preferredOk) "path=telephony_route" else "rejected"}")
+            Log.i(TAG, "uplink direct: preferredOk=$preferredOk routed=${track.routedDevice?.type}")
             if (!preferredOk) {
                 track.stop()
                 track.release()
-                openCallAssistantUplink(context)
+                null
             } else {
                 track
             }
         } catch (e: Exception) {
-            Log.w(TAG, "uplink AudioTrack failed: $e")
-            if (shell) Log.w(TAG, "UPLINKTEST route failed: ${errText(e)}")
-            openCallAssistantUplink(context)
+            Log.w(TAG, "uplink direct failed: ${errText(e)}")
+            null
         }
+    }
+
+    /** "Intercept": the call-redirection way (Android 13+). The mode is set once the track exists. */
+    private fun openInterceptTrack(context: Context, audio: AudioManager): AudioTrack? {
+        val track = recipeInjectionTrack(context) ?: openInjectionUplink(shellAudio ?: audio)
+        if (track != null) enterCallRedirect(audio)
+        return track
+    }
+
+    private fun openTelephonyUplink(context: Context): AudioTrack? {
+        val uid = Process.myUid()
+        if (uid != 0 && uid != 2000) return null
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        if (uid == 0) {
+            return openDirectTelephonyTrack(context, audio) ?: openCallAssistantUplink(context)
+        }
+        Log.i(TAG, "UPLINKTEST start: uid=$uid SDK_INT=${Build.VERSION.SDK_INT} mode=$uplinkMode audioMode=${audio.mode}")
+        shellAudio = makeShellAudio(context)
+        val order = when (uplinkMode) {
+            "direct" -> listOf("direct")
+            "intercept" -> listOf("intercept")
+            else -> listOf("direct", "intercept")
+        }
+        for (step in order) {
+            val track = if (step == "direct") openDirectTelephonyTrack(context, audio) else openInterceptTrack(context, audio)
+            if (track != null) {
+                Log.i(TAG, "UPLINKTEST path=$step")
+                return track
+            }
+            Log.i(TAG, "UPLINKTEST path=$step: not available")
+        }
+        return null
     }
 
     @SuppressLint("MissingPermission")
@@ -601,7 +723,7 @@ object CallAudioCapture {
     @JvmStatic
     fun main(args: Array<String>) {
         if (args.size < 2) exitProcess(2)
-        start(args[0].toInt(), args[1])
+        start(args[0].toInt(), if (args.size > 2) args[1] + ";" + args[2] else args[1])
         thread?.join()
         exitProcess(0)
     }
